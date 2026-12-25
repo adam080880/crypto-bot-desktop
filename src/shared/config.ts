@@ -570,6 +570,13 @@ export const botConfigSchema = z.object({
    *  (lab M8 1 year, 30 slots: ×1,5 → +12 % PnL, DD −39,5 → −41,1). 1 = off. */
   oteRiskMult: z.number().min(1).max(3).default(1.5),
   oteRiskModels: z.array(z.enum(ENTRY_MODELS)).default(['M8']),
+  /**
+   * Auto close when BTC pulls against the trade (user 2026-12-02, lab26: M8 1 year 300 coins, 30 slots +473R → +647R,
+   * DD −105 → −77R, per trade better in both halves): at each 1h close an open trade of btcAgainstModels is closed at
+   * market once BTC has moved ≥ this % against its direction since the fill. 0 = off.
+   */
+  btcAgainstClosePct: z.number().min(0).max(50).default(4),
+  btcAgainstModels: z.array(z.enum(ENTRY_MODELS)).default(['M8']),
   /** Only the N most traded crypto perpetuals (24h quote volume); no TradFi/commodities/indices. */
   topVolume: z.number().int().min(5).max(300).default(100),
   /** M0/M1/M2a/M2b: the parent POI (the reason) must come from these timeframes. M4/M5/M6 are not limited. */

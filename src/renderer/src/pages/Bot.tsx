@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Bot as BotIcon, CandlestickChart, CircleCheck, CircleMinus, CircleX, Loader2, Pause, Play, RefreshCw, RotateCcw, ShieldAlert, Wifi, X } from 'lucide-react'
 import { canReopen, EXIT_REASON_LABEL as REASON, tradeOutcome, tradeR, type BotEvent, type BotState, type BotTrade, type ConnTestResult, type ModelStat, type TradeStat } from '@shared/bot'
 import type { AppConfig } from '@shared/config'
+import { openSummary, type DashboardData, type OpenRow } from '@shared/dashboard'
 import { MODEL_LABEL, setupPoiLabel } from '@shared/smc'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -33,6 +34,8 @@ export function Bot() {
   const [connErr, setConnErr] = useState<string | null>(null)
   const kill = useAppStore((s) => s.status?.killSwitch.active)
   const [refreshing, setRefreshing] = useState(false)
+  const [marks, setMarks] = useState<DashboardData['marks']>({})
+  const [activeFilter, setActiveFilter] = useState<'all' | 'open' | 'pending'>('all')
   // the worker answers with a bot:state event; stop the spinner on it (or after 15 s)
   const refresh = (): void => {
     if (refreshing) return
@@ -68,6 +71,24 @@ export function Bot() {
       offCfg()
     }
   }, [])
+
+  // floating PnL: last 1m close of the open positions, every 15 s
+  const openSyms = [...new Set((st?.trades ?? []).filter((t) => t.status === 'open').map((t) => t.symbol))].sort().join(',')
+  useEffect(() => {
+    if (!openSyms) {
+      setMarks({})
+      return
+    }
+    const load = (): void => {
+      void window.api
+        .invoke('bot:marks', { symbols: openSyms.split(',') })
+        .then(setMarks)
+        .catch(() => {})
+    }
+    load()
+    const iv = setInterval(load, 15_000)
+    return () => clearInterval(iv)
+  }, [openSyms])
 
   const setEnabled = async (enabled: boolean): Promise<void> => {
     setCfg(await window.api.invoke('config:update', { bot: { enabled } }))
@@ -112,6 +133,10 @@ export function Bot() {
   const bes = closed.filter((t) => tradeOutcome(t) === 'be').length
   const losses = closed.length - wins - bes
   const events = (st?.events ?? []).filter((e) => showSkips || e.level !== 'skip')
+  const fl = openSummary(active, marks, { models: [], dir: 'all' })
+  const flBy = new Map(fl.rows.map((r) => [r.trade.id, r]))
+  const shown = activeFilter === 'all' ? active : active.filter((t) => t.status === activeFilter)
+  const nOpen = active.filter((t) => t.status === 'open').length
 
   return (
     <div className="w-full space-y-4">
@@ -141,7 +166,7 @@ export function Bot() {
       </div>
 
       <Card>
-        <CardContent className="num grid gap-x-8 gap-y-2 pt-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+        <CardContent className="num grid gap-x-8 gap-y-2 pt-4 text-sm sm:grid-cols-2 lg:grid-cols-5">
           <div>
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               Equity {live ? 'Binance' : 'paper'}
@@ -155,6 +180,18 @@ export function Bot() {
           <div>
             <div className="text-xs text-muted-foreground">PnL hari ini (UTC)</div>
             <div className={cn('text-lg font-semibold', (st?.pnlToday ?? 0) > 0 ? 'text-bull' : (st?.pnlToday ?? 0) < 0 ? 'text-bear' : '')}>{usd(st?.pnlToday ?? 0, 3)} USDT</div>
+          </div>
+          <div>
+            <div className="text-xs text-muted-foreground">Floating PnL ({nOpen} posisi)</div>
+            <div className={cn('text-lg font-semibold', fl.upnl > 0 ? 'text-bull' : fl.upnl < 0 ? 'text-bear' : '')}>
+              {nOpen ? `${usd(fl.upnl, 3)} USDT` : '—'}
+              {nOpen > 0 && <span className="ml-1 text-xs font-normal text-muted-foreground">({fl.r >= 0 ? '+' : '−'}{Math.abs(fl.r).toFixed(2)}R)</span>}
+            </div>
+            <div className="text-xs text-muted-foreground" title="Harga = close 1m terakhir, belum termasuk fee keluar">
+              {nOpen > 0 && <>semua kena SL {usd(fl.atStop, 2)} · </>}limit nunggu {fl.pending.count}
+              {fl.pending.count > 0 && ` (risk ${fl.pending.risk.toFixed(2)})`}
+              {fl.noMark > 0 && <span className="text-warn"> · {fl.noMark} tanpa harga</span>}
+            </div>
           </div>
           <div>
             <div className="text-xs text-muted-foreground">Trade selesai ({live ? 'live' : 'paper'})</div>
@@ -181,8 +218,13 @@ export function Bot() {
                 golden ratio / OTE ({cfg.bot.oteRiskModels.join('/')}): risk × {cfg.bot.oteRiskMult}
               </div>
             )}
+            {cfg.bot.btcAgainstClosePct > 0 && cfg.bot.btcAgainstModels.length > 0 && (
+              <div className="text-xs text-muted-foreground">
+                tutup otomatis ({cfg.bot.btcAgainstModels.join('/')}): BTC narik melawan ≥ {cfg.bot.btcAgainstClosePct}% sejak fill
+              </div>
+            )}
           </div>
-          <div className="text-xs text-muted-foreground sm:col-span-2 lg:col-span-4">
+          <div className="text-xs text-muted-foreground sm:col-span-2 lg:col-span-5">
             {kill ? (
               <span className="text-bear">Kill Switch aktif: bot nggak akan buka posisi baru.</span>
             ) : st?.blocked ? (
@@ -255,10 +297,30 @@ export function Bot() {
               atau setup expired.
             </CardDescription>
           </div>
-          {refreshBtn}
+          <div className="flex shrink-0 items-center gap-2">
+            <div className="flex rounded-md border p-0.5 text-xs">
+              {(
+                [
+                  ['all', 'Semua', active.length],
+                  ['open', 'Posisi buka', nOpen],
+                  ['pending', 'Limit', active.length - nOpen]
+                ] as const
+              ).map(([k, label, n]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setActiveFilter(k)}
+                  className={cn('rounded px-2 py-1 whitespace-nowrap', activeFilter === k ? 'bg-secondary font-medium text-foreground' : 'text-muted-foreground hover:text-foreground')}
+                >
+                  {label} <span className="num">{n}</span>
+                </button>
+              ))}
+            </div>
+            {refreshBtn}
+          </div>
         </CardHeader>
         <CardContent className="overflow-x-auto p-0">
-          <TradeTable trades={active} actions />
+          <TradeTable trades={shown} actions floating={flBy} />
         </CardContent>
       </Card>
 
@@ -429,7 +491,20 @@ function StatsTable({ rows, total }: { rows: ModelStat[]; total: TradeStat }) {
   )
 }
 
-function TradeTable({ trades, actions }: { trades: BotTrade[]; actions?: boolean }) {
+/** Floating PnL of an open position at the last 1m close (before the exit fee). */
+function FloatingCell({ row }: { row: OpenRow | undefined }) {
+  if (!row || row.upnl === null) return <td className="px-3 py-1.5 text-muted-foreground">—</td>
+  const up = row.upnl
+  return (
+    <td className="px-3 py-1.5 whitespace-nowrap" title={`Floating di harga ${px(row.mark!)} (close 1m terakhir, belum termasuk fee keluar)`}>
+      <span className={cn('font-semibold', up > 0 ? 'text-bull' : up < 0 ? 'text-bear' : '')}>{usd(up, 3)}</span>
+      {row.r !== null && <span className="ml-1 text-muted-foreground">({row.r >= 0 ? '+' : '−'}{Math.abs(row.r).toFixed(2)}R)</span>}
+      <div className="text-[10px] text-muted-foreground">@ {px(row.mark!)}</div>
+    </td>
+  )
+}
+
+function TradeTable({ trades, actions, floating }: { trades: BotTrade[]; actions?: boolean; floating?: Map<string, OpenRow> }) {
   if (!trades.length) return <div className="px-4 py-4 text-sm text-muted-foreground">Belum ada.</div>
   return (
     <table className="num w-full text-xs">
@@ -481,10 +556,14 @@ function TradeTable({ trades, actions }: { trades: BotTrade[]; actions?: boolean
                 </span>
               )}
             </td>
-            <td className={cn('px-3 py-1.5 font-semibold whitespace-nowrap', tradeOutcome(t) === 'win' ? 'text-bull' : tradeOutcome(t) === 'loss' ? 'text-bear' : tradeOutcome(t) === 'be' ? 'text-muted-foreground' : '')}>
-              {t.pnl === null ? '—' : usd(t.pnl, 3)}
-              {t.status === 'closed' && tradeR(t) !== null && <span className="ml-1 font-normal text-muted-foreground">({tradeR(t)!.toFixed(2)}R)</span>}
-            </td>
+            {t.status === 'open' && floating ? (
+              <FloatingCell row={floating.get(t.id)} />
+            ) : (
+              <td className={cn('px-3 py-1.5 font-semibold whitespace-nowrap', tradeOutcome(t) === 'win' ? 'text-bull' : tradeOutcome(t) === 'loss' ? 'text-bear' : tradeOutcome(t) === 'be' ? 'text-muted-foreground' : '')}>
+                {t.pnl === null ? '—' : usd(t.pnl, 3)}
+                {t.status === 'closed' && tradeR(t) !== null && <span className="ml-1 font-normal text-muted-foreground">({tradeR(t)!.toFixed(2)}R)</span>}
+              </td>
+            )}
             <td className="px-3 py-1.5">
               {actions && t.status === 'pending' && (
                 <Button size="sm" variant="outline" className="h-6 px-2 text-xs" title="Batalkan limit entry" onClick={() => void window.api.invoke('bot:cancel', { id: t.id })}>

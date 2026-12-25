@@ -25,6 +25,12 @@ const TICK_MS = 5_000
 const UNIVERSE_MS = 60 * 60_000
 const DAY = 86_400_000
 const PAPER_SINCE = 'bot_paper_since'
+const HOUR = 3_600_000
+const BTC = 'BTCUSDT'
+
+/** % BTC moved against a trade since `ref` (BTC price at the fill): > 0 = against (long while BTC falls, short while it rises). */
+export const btcAgainstPct = (direction: 'bullish' | 'bearish', ref: number, now: number): number =>
+  (direction === 'bullish' ? -1 : 1) * Math.log(now / ref) * 100
 
 export interface BotDeps {
   getBot: () => BotConfig
@@ -79,6 +85,8 @@ export class BotService extends EventEmitter<{ state: [BotState] }> {
   private lastError: string | null = null
   /** Tiered exit per open trade (id → tracker), fed with closed 1m candles. */
   private trackers = new Map<string, ExitTracker>()
+  /** BTC price at the fill of each open trade (bot.btcAgainstClosePct). */
+  private btcRefs = new Map<string, number>()
   private reconciling = new Set<string>()
 
   constructor(
@@ -159,6 +167,7 @@ export class BotService extends EventEmitter<{ state: [BotState] }> {
    * (same ExitTracker as the backtest), then applies stop moves / partials through the broker.
    */
   async onClosed1m(symbol: string, k: Candle): Promise<void> {
+    if (symbol === BTC && (k.t + 60_000) % HOUR === 0) await this.checkBtcAgainst(k.c)
     for (const t of this.repo.active()) {
       if (t.symbol !== symbol || t.status !== 'open' || !t.exitPlan) continue
       if (t.filledAt !== null && k.t + 60_000 <= t.filledAt) continue
@@ -166,6 +175,36 @@ export class BotService extends EventEmitter<{ state: [BotState] }> {
       if (!tr) continue
       tr.bar(k, t.filledAt !== null && k.t <= t.filledAt && t.filledAt < k.t + 60_000)
       await this.reconcile(t, tr)
+    }
+  }
+
+  /** BTC price at a trade's fill: close of the BTC 1m candle of the fill minute (stored 1m), cached per trade. */
+  private btcRef(t: BotTrade): number | null {
+    const c = this.btcRefs.get(t.id)
+    if (c !== undefined || t.filledAt === null) return c ?? null
+    const fillMinute = Math.floor(t.filledAt / 60_000) * 60_000
+    const k = this.deps.minuteCandles?.(BTC, fillMinute)[0]
+    if (!k || k.t - fillMinute > 5 * 60_000) return null
+    this.btcRefs.set(t.id, k.c)
+    return k.c
+  }
+
+  /**
+   * At each BTC 1h close (user 2026-12-02, lab26): open trades of bot.btcAgainstModels are closed at market once BTC has
+   * moved ≥ bot.btcAgainstClosePct % against them since the fill. Most M8 stop-outs come in batches when BTC turns.
+   */
+  private async checkBtcAgainst(btcClose: number): Promise<void> {
+    const bot = this.deps.getBot()
+    if (!(bot.btcAgainstClosePct > 0)) return
+    const models = bot.btcAgainstModels as string[]
+    for (const t of this.repo.active()) {
+      if (t.status !== 'open' || !models.includes(t.model)) continue
+      const ref = this.btcRef(t)
+      if (ref === null) continue
+      const pct = btcAgainstPct(t.direction, ref, btcClose)
+      if (pct < bot.btcAgainstClosePct) continue
+      const move = ((btcClose / ref - 1) * 100).toFixed(2)
+      await this.closeTrade(t, 'btc-against', `ditutup otomatis: BTC ${Number(move) > 0 ? '+' : ''}${move}% sejak fill (aturan BTC lawan ≥ ${bot.btcAgainstClosePct}%)`)
     }
   }
 
@@ -363,19 +402,27 @@ export class BotService extends EventEmitter<{ state: [BotState] }> {
   /** Manual close from the UI: pending → cancel the limit, open → close at market (SL stays until flat). */
   async closeById(id: string): Promise<void> {
     const t = this.repo.active().find((x) => x.id === id)
-    const b = t && this.broker(t.mode)
-    if (!t || !b) return
+    if (t) await this.closeTrade(t, 'manual-close', 'ditutup manual')
+  }
+
+  /** Cancel a pending limit, or close an open position at market with `reason` (SL stays until flat). */
+  private async closeTrade(t: BotTrade, reason: string, what: string): Promise<void> {
+    const b = this.broker(t.mode)
+    if (!b) return
     const dir = t.direction === 'bullish' ? 'LONG' : 'SHORT'
     try {
-      const patch = await b.closeNow(t, this.lastPx.get(t.symbol) ?? null)
+      const patch = await b.closeNow(t, this.lastPx.get(t.symbol) ?? null, reason)
       const next = { ...t, ...patch }
       this.repo.save(next)
       this.trackers.delete(t.id)
+      this.btcRefs.delete(t.id)
       this.equityCache = null
-      if (next.status === 'closed') this.event('warn', t.symbol, `${dir} ditutup manual (market) @${next.exitPrice ?? '?'} · PnL ${(next.pnl ?? 0).toFixed(3)} USDT`)
-      else this.event('order', t.symbol, `${dir} limit dibatalkan manual`)
+      if (next.status === 'closed') {
+        const r = tradeR(next)
+        this.event('warn', t.symbol, `${dir} ${what} (market) @${next.exitPrice ?? '?'} · PnL ${(next.pnl ?? 0).toFixed(3)} USDT${r !== null ? ` (${fmtR(r)})` : ''}`)
+      } else this.event('order', t.symbol, `${dir} limit dibatalkan manual`)
     } catch (err) {
-      this.event('error', t.symbol, `close manual ${dir} gagal: ${(err as Error).message}`)
+      this.event('error', t.symbol, `${dir} ${what} gagal: ${(err as Error).message}`)
     }
     this.updateStreams()
     this.publish()
@@ -489,8 +536,11 @@ export class BotService extends EventEmitter<{ state: [BotState] }> {
 
   private updateStreams(): void {
     const bot = this.deps.getBot()
-    const active = this.repo.active().map((t) => t.symbol)
-    this.deps.setStreams(bot.enabled ? [...new Set([...this.universe, ...active])] : active)
+    const act = this.repo.active()
+    const active = act.map((t) => t.symbol)
+    // BTC 1m drives the "BTC pulls against" close of open trades
+    const btc = bot.btcAgainstClosePct > 0 && act.some((t) => t.status === 'open' && (bot.btcAgainstModels as string[]).includes(t.model)) ? [BTC] : []
+    this.deps.setStreams(bot.enabled ? [...new Set([...this.universe, ...active, ...btc])] : [...new Set([...active, ...btc])])
   }
 
   async publish(): Promise<void> {
@@ -841,7 +891,10 @@ export class BotService extends EventEmitter<{ state: [BotState] }> {
         this.repo.save(next)
         changed = true
         if (next.status === 'open' && t.status === 'pending') this.event('order', t.symbol, `entry terisi @${t.entry} (qty ${next.filledQty}), SL ${t.sl} (${fmtR(rAt(t, t.sl))}) / ${tpText(t)} aktif${targetsText(t) ? ` · ${targetsText(t)}` : ''}`)
-        if (next.status === 'closed' || next.status === 'cancelled') this.trackers.delete(t.id)
+        if (next.status === 'closed' || next.status === 'cancelled') {
+          this.trackers.delete(t.id)
+          this.btcRefs.delete(t.id)
+        }
         if (next.status === 'closed') {
           this.equityCache = null
           this.event(next.pnl! >= 0 ? 'order' : 'warn', t.symbol, `posisi ditutup (${next.reason}) @${next.exitPrice ?? '?'} · PnL ${next.pnl!.toFixed(3)} USDT${tradeR(next) !== null ? ` (${fmtR(tradeR(next)!)} bersih fee)` : ''}`)

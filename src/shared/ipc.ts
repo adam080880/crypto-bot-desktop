@@ -73,6 +73,8 @@ export interface IpcInvokeMap {
   'bot:resetPaper': { req: void; res: void }
   'bot:testConnection': { req: void; res: ConnTestResult }
   'dashboard:get': { req: void; res: DashboardData }
+  /** Last closed 1m close per symbol (Bot page floating PnL). */
+  'bot:marks': { req: { symbols: string[] }; res: DashboardData['marks'] }
   'config:get': { req: void; res: AppConfig }
   'config:update': { req: ConfigPatch; res: AppConfig }
   'secrets:list': { req: void; res: SecretStatus[] }
@@ -172,6 +174,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   'bot:resetPaper',
   'bot:testConnection',
   'dashboard:get',
+  'bot:marks',
   'config:get',
   'config:update',
   'secrets:list',

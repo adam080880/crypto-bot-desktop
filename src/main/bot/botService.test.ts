@@ -244,4 +244,27 @@ describe('BotService (paper, end to end)', () => {
     expect(done).toMatchObject({ status: 'closed', reason: 'trail' })
     expect(done.pnl!).toBeGreaterThan(t.realized) // the rest also closed in profit
   })
+  it('BTC pulls against: closes an open trade at market at the 1h close once BTC moved ≥ btcAgainstClosePct since the fill', async () => {
+    const asked: string[] = []
+    const { bot, row } = setup(
+      { minuteCandles: (symbol, from) => (asked.push(symbol), symbol === 'BTCUSDT' ? [{ t: from, o: 100, h: 100, l: 100, c: 100, v: 1 }] : []) },
+      { requireClaude: false, btcAgainstClosePct: 4, btcAgainstModels: ['M1'] }
+    )
+    const states: import('@shared/bot').BotState[] = []
+    bot.on('state', (s) => states.push(s))
+    await bot.onScreener([row])
+    bot.onKline('AAAUSDT', 1.005, 0.999, 1.0) // fills (long)
+    await bot.tick()
+    const H = 3_600_000
+    const hourLast = Math.ceil(Date.now() / H) * H - 60_000 // 1m candle that closes the hour
+    bot.onKline('AAAUSDT', 1.002, 1.001, 1.002)
+    await bot.onClosed1m('BTCUSDT', { t: hourLast - 60_000, o: 100, h: 100, l: 90, c: 90, v: 1 }) // not an hour close
+    await bot.onClosed1m('BTCUSDT', { t: hourLast, o: 100, h: 100, l: 97, c: 97, v: 1 }) // −3 %: below the rule
+    await bot.publish()
+    expect(states.at(-1)!.trades[0]!.status).toBe('open')
+    await bot.onClosed1m('BTCUSDT', { t: hourLast + H, o: 97, h: 97, l: 95.5, c: 95.5, v: 1 }) // −4,6 % against the long
+    await bot.publish()
+    expect(states.at(-1)!.trades[0]!).toMatchObject({ status: 'closed', reason: 'btc-against', exitPrice: 1.002 })
+    expect(asked).toContain('BTCUSDT')
+  })
 })

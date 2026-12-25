@@ -27,8 +27,9 @@ export interface Broker {
   sync(trade: BotTrade, bar: Bar | null, rules: SymbolRules | undefined): Promise<TradePatch | null>
   /** Move the stop of an open position (tiered exit / order flow). Never leaves it unprotected. */
   moveStop(trade: BotTrade, sl: number, rules: SymbolRules): Promise<TradePatch>
-  /** Manual: cancel what is still working and close whatever is filled at market (`last` = paper fill). */
-  closeNow(trade: BotTrade, last: number | null): Promise<TradePatch>
+  /** Manual / rule close: cancel what is still working and close whatever is filled at market (`last` = paper fill).
+   *  `reason` is stored on a closed position (default 'manual-close'). */
+  closeNow(trade: BotTrade, last: number | null, reason?: string): Promise<TradePatch>
   /** Close part of an open position (ladder partial) at about `price`. */
   partialClose(trade: BotTrade, qty: number, price: number, rules: SymbolRules): Promise<TradePatch>
 }
@@ -97,11 +98,11 @@ export class PaperBroker implements Broker {
     return { sl }
   }
 
-  async closeNow(t: BotTrade, last: number | null): Promise<TradePatch> {
+  async closeNow(t: BotTrade, last: number | null, reason = 'manual-close'): Promise<TradePatch> {
     if (t.status === 'pending') return { status: 'cancelled', reason: 'manual', closedAt: Date.now() }
     if (last === null) throw new Error('harga terakhir belum ada, coba lagi sebentar')
     // market exit: taker fee + slippage, like a stop
-    return { status: 'closed', reason: 'manual-close', closedAt: Date.now(), exitPrice: last, pnl: (t.realized ?? 0) + paperPnl(t, last, true, openQty(t)) }
+    return { status: 'closed', reason, closedAt: Date.now(), exitPrice: last, pnl: (t.realized ?? 0) + paperPnl(t, last, true, openQty(t)) }
   }
 
   async partialClose(t: BotTrade, qty: number, price: number): Promise<TradePatch> {
@@ -271,14 +272,14 @@ export class LiveBroker implements Broker {
    * Manual close. Order matters: the remaining entry is cancelled, then the position is closed with a
    * reduce-only market order while its SL is still in place, and only then are the SL/TP removed.
    */
-  async closeNow(t: BotTrade): Promise<TradePatch> {
+  async closeNow(t: BotTrade, _last: number | null = null, reason = 'manual-close'): Promise<TradePatch> {
     if (t.entryOrderId && t.status === 'pending') await this.client.cancelOrder(t.symbol, t.entryOrderId).catch(() => null)
     const p = await this.client.position(t.symbol)
     if (p) await this.client.marketClose(t.symbol, Number(p.positionAmt))
     await this.client.cancelAll(t.symbol)
     if (!p && t.status === 'pending') return { status: 'cancelled', reason: 'manual', closedAt: Date.now() }
     const r = await this.client.realised(t.symbol, (t.filledAt ?? t.createdAt) - 60_000)
-    return { status: 'closed', reason: 'manual-close', closedAt: r.lastTime ?? Date.now(), exitPrice: r.lastPrice, pnl: r.pnl }
+    return { status: 'closed', reason, closedAt: r.lastTime ?? Date.now(), exitPrice: r.lastPrice, pnl: r.pnl }
   }
 
   async cancel(t: BotTrade, reason: string, rules: SymbolRules | undefined): Promise<TradePatch> {

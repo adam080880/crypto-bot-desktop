@@ -77,15 +77,23 @@ export function registerIpcHandlers(deps: {
     return state.getStatus()
   })
   handle('bot:get', () => data.getBot())
-  handle('dashboard:get', () => {
-    const trades = botRepo.dashboard('live') // user: live data only
+  /** Last closed 1m close per symbol (DB; universe coins are streamed live, so ≤ ~1–2 min old). */
+  const marksFor = (symbols: Iterable<string>): Record<string, { price: number; t: number }> => {
     const marks: Record<string, { price: number; t: number }> = {}
-    for (const s of new Set(trades.filter((t) => t.status === 'open').map((t) => t.symbol))) {
+    for (const s of new Set(symbols)) {
       const sym = symbolByName(db, s)
       const k = sym ? candles.latest('1m', sym.id, 1)[0] : undefined
       if (k) marks[s] = { price: k.c, t: k.t + 60_000 }
     }
-    return { trades, marks }
+    return marks
+  }
+  handle('dashboard:get', () => {
+    const trades = botRepo.dashboard('live') // user: live data only
+    return { trades, marks: marksFor(trades.filter((t) => t.status === 'open').map((t) => t.symbol)) }
+  })
+  handle('bot:marks', (req) => {
+    const { symbols } = z.object({ symbols: z.array(z.string().regex(/^[A-Z0-9]{2,40}$/)).max(300) }).strict().parse(req)
+    return marksFor(symbols)
   })
   handle('bot:setLive', (req) => {
     const r = z.object({ live: z.boolean(), confirm: z.string().optional() }).strict().parse(req)

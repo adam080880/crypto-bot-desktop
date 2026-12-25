@@ -165,6 +165,13 @@ dites ke exchange beneran.
   Lab M8 setelan sekarang: per trade +0,48R vs ±0,23R (IS & OOS naik), tapi sebagai tag wajib trade kepotong 60–70 % → hasil turun.
   Dipakai sebagai **risk lebih besar**: `bot.oteRiskMult` 1,5 × risk untuk model `bot.oteRiskModels` (default M8), lewat `riskPctFor`.
   Replay 30 slot 1R = 0,5: +255 → +285 USDT/thn, DD −39,5 → −41,1; 1 bulan terakhir +134,8 → +146,5 (1R = 1). Slot cadangan OTE tidak membantu.
+- **ML + tutup otomatis saat BTC narik** (2026-12-02, permintaan user, script `ml1–ml5.py` + `lab26` di scratchpad): LightGBM 33 fitur 1h
+  (300 koin, walk-forward bulanan, OOS Mar–Nov) tidak bisa nebak arah (4j 50,0 %, 24j 50,3 %), high/low 24j ≈ tebakan dari volatilitas
+  saja, long/short cross-section +0,19 %/hari t = 1,0 (awalnya kelihatan +1,1 %/hari karena log return + tanpa funding). ML untuk tolak setup
+  M8 atau tutup posisi kalah dari aturan simpel → tidak ada ML di app. Yang dipakai: `bot.btcAgainstClosePct` 4 (`btcAgainstModels` M8,
+  `botService.checkBtcAgainst`): di tiap close 1h BTC, posisi ditutup market kalau BTC gerak ≥ 4 % melawan sejak fill (ref = close 1m BTC menit fill),
+  reason `btc-against`. Lab26 replay 1 thn 30 slot: +473R → +647R, DD −105 → −77R, 10/12 bln; per trade +0,03/+0,01R (dua paruh). 3 % replay
+  lebih tinggi (+698R) tapi per trade paruh 2 turun → tidak dipilih. Setup yang menurut ML bakal gerak jauh lewat SL justru paling bagus.
 - **OB sah saat close → dibalikin ke `move`** (2026-11-25, `smc.obConfirm`, `docs/smc-rules.md` Q6): sempat dibuat opsi `close` (OB
   fresh begitu candle OB close, low/high ekstrem dari `pivot` candle kiri), lalu **default balik ke `move`** (aturan lama) karena OB jadi
   muncul di sideways dan lab tidak lebih bagus. `close` tetap ada sebagai opsi config. Yang tetap dipakai: FVG OB baru dihitung setelah

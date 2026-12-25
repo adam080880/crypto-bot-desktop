@@ -263,6 +263,7 @@ fee + slippage, fill di 1m). Setelan yang dipakai bot live sekarang:
 | Konfluensi wajib M8 | `liqTarget` + `dispStrong` + `liqInPoi` + `cisd` |
 | TP | `smc.m8TpToTarget` = max(3R, target liquidity B) |
 | Golden ratio / OTE | `bot.oteRiskMult` **1,5** untuk M8: entry di 0,618–0,786 kaki terakhir (30 candle 4h) → risk 1,5× |
+| Tutup otomatis saat BTC narik | `bot.btcAgainstClosePct` **4**: posisi M8 ditutup market kalau BTC sudah gerak ≥ 4 % melawan sejak fill (dicek tiap close 1h). Replay 1 tahun 30 slot: +473R → +647R, DD −105 → −77R |
 | Posisi terbuka (`risk.maxOpenPositions`) | **30** |
 | Batas posisi searah | 0 (mati). Memangkas untung lebih banyak daripada DD |
 | Risk per trade | 1–2 %, dengan patokan risk tetap (`bot.riskBaseUsdt`) |

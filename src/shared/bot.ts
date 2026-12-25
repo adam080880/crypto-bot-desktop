@@ -128,6 +128,7 @@ export const EXIT_REASON_LABEL: Record<string, string> = {
   error: 'error',
   retried: 'error (sudah di-retry)',
   'manual-close': 'close manual',
+  'btc-against': 'ditutup: BTC narik',
   external: 'di luar bot'
 }
 

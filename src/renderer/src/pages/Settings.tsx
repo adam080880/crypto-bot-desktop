@@ -386,7 +386,7 @@ function BotSettings({ config, onSaved }: { config: AppConfig; onSaved: (c: AppC
   const [msg, setMsg] = useState<string | null>(null)
   // Keep the form in sync when config changes elsewhere (Bot page Start/Stop, other windows)
   useEffect(() => setB(config.bot), [config.bot])
-  const num = (k: 'minScore' | 'minConfidence' | 'riskPerTradePct' | 'riskBaseUsdt' | 'topVolume' | 'maxSetupAgeMin' | 'maxAnalysisAgeMin' | 'paperEquity' | 'slBlacklistCount' | 'slBlacklistHours' | 'maxSameDirection' | 'oteRiskMult', label: string, step: number) => (
+  const num = (k: 'minScore' | 'minConfidence' | 'riskPerTradePct' | 'riskBaseUsdt' | 'topVolume' | 'maxSetupAgeMin' | 'maxAnalysisAgeMin' | 'paperEquity' | 'slBlacklistCount' | 'slBlacklistHours' | 'maxSameDirection' | 'oteRiskMult' | 'btcAgainstClosePct', label: string, step: number) => (
     <>
       <Label htmlFor={`bot-${k}`}>{label}</Label>
       <Input id={`bot-${k}`} type="number" step={step} className="num text-right" value={b[k]} onChange={(e) => setB({ ...b, [k]: Number(e.target.value) })} />
@@ -431,6 +431,7 @@ function BotSettings({ config, onSaved }: { config: AppConfig; onSaved: (c: AppC
             </div>
           </div>
           {num('oteRiskMult', `Pengali risk setup golden ratio / OTE (tag ote, model ${b.oteRiskModels.join('/') || '—'}). 1 = mati; 1,5 = risk ${(b.riskPerTradePct * b.oteRiskMult).toFixed(2)}%`, 0.1)}
+          {num('btcAgainstClosePct', `Tutup otomatis (market) kalau BTC narik melawan ≥ X % sejak fill, dicek tiap close 1h (model ${b.btcAgainstModels.join('/') || '—'}); 0 = mati`, 0.5)}
           {num('minScore', 'Min skor setup (0 = mati; skor = 3 + jumlah konfluensi). Profil koin dari Backtest punya min skor sendiri', 1)}
           {num('minConfidence', 'Min confidence Claude (0–100, cuma dipakai kalau "Claude wajib" nyala)', 1)}
           {num('maxAnalysisAgeMin', 'Umur maks analisis Claude (menit)', 5)}
